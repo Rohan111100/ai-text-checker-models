@@ -1,0 +1,41 @@
+name: Publish models
+on:
+  push:
+    branches: [main]
+    paths: ['scripts/**', 'samples/**', '.github/workflows/publish.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      TAG: models-v1   # the app downloads from this tag (ModelStore.BASE)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: DistilGPT-2 (language-model signals)
+        run: |
+          mkdir -p out
+          curl -fsSL -o out/distilgpt2.onnx https://huggingface.co/Xenova/distilgpt2/resolve/main/onnx/decoder_model_quantized.onnx
+          curl -fsSL -o out/tokenizer.json https://huggingface.co/Xenova/distilgpt2/resolve/main/tokenizer.json
+      - name: Human reference texts (used to check the compressed detector stays accurate)
+        run: python3 scripts/fetch_human_samples.py samples || true
+      - name: Export desklib detector (DeBERTa-v3-large -> compressed ONNX)
+        run: |
+          pip install -q torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -q transformers sentencepiece protobuf onnx onnxruntime==1.32.0 onnxscript tiktoken
+          python3 scripts/export_desklib.py out samples out/desklib_ref.json
+      - name: Manifest
+        run: python3 scripts/manifest.py out > out/models.json && cat out/models.json
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $TAG >/dev/null 2>&1 || gh release create $TAG --title "Models v1" \
+            --notes "Model files for the AI Text Checker app. The app downloads these once on first launch and checks them against models.json."
+          # models.json goes last, so the app never sees a manifest for files that aren't uploaded yet
+          gh release upload $TAG out/tokenizer.json out/desklib_tokenizer.json out/distilgpt2.onnx out/desklib.onnx out/desklib_ref.json --clobber
+          gh release upload $TAG out/models.json --clobber
